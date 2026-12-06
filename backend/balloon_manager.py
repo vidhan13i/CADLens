@@ -1,73 +1,102 @@
 import math
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Tuple, Optional
 
 
-# Candidate direction offsets (dx, dy) for smart initial balloon placement
-CANDIDATE_OFFSETS: List[Tuple[float, float]] = [
-    (65.0, -55.0),   # North-East (standard engineering drawing preference)
-    (-65.0, -55.0),  # North-West
-    (65.0, 55.0),    # South-East
-    (-65.0, 55.0),   # South-West
-    (0.0, -70.0),    # North
-    (0.0, 70.0),     # South
-    (75.0, 0.0),     # East
-    (-75.0, 0.0),    # West
-]
+def _balloon_radius_img(page_w: float) -> float:
+    """Estimate drawn balloon circle radius in image pixels based on page width."""
+    if page_w <= 0:
+        return 32.0
+    return max(28.0, min(65.0, page_w * 0.0062))
+
+
+def _circle_intersects_box(cx: float, cy: float, r: float, box: Tuple[float, float, float, float]) -> float:
+    """Return penetration depth (>0) if circle (cx, cy, r) overlaps box (x0, y0, x1, y1), else 0."""
+    x0, y0, x1, y1 = box
+    nx = max(x0, min(cx, x1))
+    ny = max(y0, min(cy, y1))
+    dist = math.hypot(cx - nx, cy - ny)
+    return max(0.0, r - dist)
+
+
+def _clamp_to_box_edge(bx: float, by: float, box: Tuple[float, float, float, float]) -> Tuple[float, float]:
+    """Return the point on the perimeter of `box` closest to (bx, by)."""
+    x0, y0, x1, y1 = box
+    return (max(x0, min(bx, x1)), max(y0, min(by, y1)))
 
 
 def _pick_best_balloon_position(
-    fx: float,
-    fy: float,
+    bbox: Tuple[float, float, float, float],
+    all_bboxes: List[Tuple[float, float, float, float]],
     placed_balloons: List[Dict[str, float]],
     page_w: float = 0.0,
     page_h: float = 0.0,
-) -> Tuple[float, float]:
+) -> Tuple[float, float, float, float]:
     """
-    Select the optimal (x, y) balloon position around a feature point (fx, fy).
-    Balances margin clearance, distance from already placed balloons, and clean leader geometry.
+    Select an optimal (bx, by) outside all text bounding boxes and already-placed balloons,
+    and set (fx, fy) on the nearest edge of the annotation's text box.
     """
-    best_pos = (fx + 65.0, fy - 55.0)
+    tx0, ty0, tx1, ty1 = bbox
+    cx = (tx0 + tx1) / 2.0
+    cy = (ty0 + ty1) / 2.0
+    r_img = _balloon_radius_img(page_w)
+    min_balloon_sep = r_img * 2.35
+    margin = r_img + 16.0
+
+    best_pos = (cx, ty0 - r_img * 1.35)
     best_penalty = float("inf")
 
-    margin = 50.0
+    for ring_mult in (1.35, 2.35, 3.4):
+        off = r_img * ring_mult
+        diag = off * 0.85
+        candidates = [
+            (cx,         ty0 - off,  0.0),   # Top-center (cleanest for horizontal dims)
+            (tx1 + diag, ty0 - diag, 2.0),   # North-East
+            (tx0 - diag, ty0 - diag, 4.0),   # North-West
+            (tx1 + off,  cy,         6.0),   # East
+            (tx0 - off,  cy,         8.0),   # West
+            (cx,         ty1 + off,  12.0),  # Bottom-center
+            (tx1 + diag, ty1 + diag, 14.0),  # South-East
+            (tx0 - diag, ty1 + diag, 16.0),  # South-West
+        ]
 
-    for dx, dy in CANDIDATE_OFFSETS:
-        bx = fx + dx
-        by = fy + dy
-        penalty = 0.0
+        for bx, by, dir_pen in candidates:
+            penalty = dir_pen + (ring_mult - 1.35) * 40.0
 
-        # Boundary checks
-        if page_w > 0:
-            if bx < margin:
-                penalty += (margin - bx) * 10.0
-            elif bx > page_w - margin:
-                penalty += (bx - (page_w - margin)) * 10.0
+            # Page boundary check
+            if page_w > 0:
+                if bx < margin:
+                    penalty += (margin - bx) * 20.0
+                elif bx > page_w - margin:
+                    penalty += (bx - (page_w - margin)) * 20.0
+            if page_h > 0:
+                if by < margin:
+                    penalty += (margin - by) * 20.0
+                elif by > page_h - margin:
+                    penalty += (by - (page_h - margin)) * 20.0
 
-        if page_h > 0:
-            if by < margin:
-                penalty += (margin - by) * 10.0
-            elif by > page_h - margin:
-                penalty += (by - (page_h - margin)) * 10.0
+            # Avoid covering ANY text box on the page (especially own text)
+            for tbox in all_bboxes:
+                overlap = _circle_intersects_box(bx, by, r_img * 1.05, tbox)
+                if overlap > 0:
+                    weight = 80.0 if tbox == bbox else 45.0
+                    penalty += overlap * weight
 
-        # Proximity to already placed balloons
-        for pb in placed_balloons:
-            dist = math.hypot(bx - pb["x"], by - pb["y"])
-            if dist < 45.0:
-                penalty += (45.0 - dist) * 15.0
+            # Avoid colliding with already placed balloons
+            for pb in placed_balloons:
+                dist = math.hypot(bx - pb["x"], by - pb["y"])
+                if dist < min_balloon_sep:
+                    penalty += (min_balloon_sep - dist) * 25.0
 
-        # Preference penalty (prefer NE / NW diagonal placements)
-        if dx > 0 and dy < 0:
-            penalty += 0.0       # NE preferred
-        elif dx < 0 and dy < 0:
-            penalty += 5.0       # NW second
-        else:
-            penalty += 15.0
+            if penalty < best_penalty:
+                best_penalty = penalty
+                best_pos = (bx, by)
 
-        if penalty < best_penalty:
-            best_penalty = penalty
-            best_pos = (bx, by)
+        if best_penalty < 20.0:
+            break
 
-    return best_pos
+    bx, by = best_pos
+    fx, fy = _clamp_to_box_edge(bx, by, bbox)
+    return bx, by, fx, fy
 
 
 def assign_balloon_numbers(
@@ -82,11 +111,10 @@ def assign_balloon_numbers(
     Convert raw detector detections into balloon dicts with sequential numbers.
     Follows industrial FAI / AS9102 inspection standards:
       1. Spatial Sorting: Top-to-Bottom, Left-to-Right reading flow across visual bands.
-      2. Non-Colliding Initial Placement: Picks optimal clear direction.
+      2. Non-Colliding Initial Placement: Picks optimal clear direction outside text boxes.
       3. Structured Fields: Preserves nominals, tolerances, calculated limits, and tools.
     """
-    # Group into visual horizontal bands of height ~150px, then sort left-to-right (x ascending)
-    band_height = 150.0
+    band_height = max(120.0, page_height * 0.03) if page_height > 0 else 150.0
     sorted_detections = sorted(
         detections,
         key=lambda d: (
@@ -95,20 +123,40 @@ def assign_balloon_numbers(
         ),
     )
 
+    all_bboxes: List[Tuple[float, float, float, float]] = []
+    obstacle_bboxes: List[Tuple[float, float, float, float]] = []
+    for det in sorted_detections:
+        obs = det.pop("_obstacles", None)
+        if obs:
+            for ob in obs:
+                if len(ob) == 4:
+                    obstacle_bboxes.append((float(ob[0]), float(ob[1]), float(ob[2]), float(ob[3])))
+        b = det.get("bbox")
+        if b and len(b) == 4:
+            all_bboxes.append((float(b[0]), float(b[1]), float(b[2]), float(b[3])))
+        else:
+            fx = float(det.get("feature_x", det.get("x", 0.0)))
+            fy = float(det.get("feature_y", det.get("y", 0.0)))
+            all_bboxes.append((fx - 25.0, fy - 15.0, fx + 25.0, fy + 15.0))
+
+    avoid_bboxes = all_bboxes + obstacle_bboxes
+
     balloons = []
     placed_positions: List[Dict[str, float]] = []
 
     for idx, det in enumerate(sorted_detections):
+        bbox = all_bboxes[idx]
         fx = float(det.get("feature_x", det.get("x", 0.0)))
         fy = float(det.get("feature_y", det.get("y", 0.0)))
 
-        # If detection already specifies an optimized (x, y), use it; otherwise pick best direction
         raw_x = det.get("x")
         raw_y = det.get("y")
         if raw_x is not None and raw_y is not None and (raw_x != fx or raw_y != fy):
             bx, by = float(raw_x), float(raw_y)
         else:
-            bx, by = _pick_best_balloon_position(fx, fy, placed_positions, page_width, page_height)
+            bx, by, fx, fy = _pick_best_balloon_position(
+                bbox, avoid_bboxes, placed_positions, page_width, page_height
+            )
 
         placed_positions.append({"x": bx, "y": by})
 
@@ -153,11 +201,14 @@ def spread_overlapping_balloons(
 ) -> List[Dict[str, Any]]:
     """
     Repulsion physics simulation:
-      1. Pushes apart overlapping balloons (dist < min_distance).
-      2. Ensures balloons maintain clearance from feature text point so the circle badge never covers numbers.
+      1. Pushes apart overlapping balloons (dist < effective_min_distance).
+      2. Ensures balloons maintain clearance from feature point so the circle never covers numbers.
       3. Clamps positions within page bounds if dimensions are given.
     """
-    margin = 35.0
+    r_img = _balloon_radius_img(page_width)
+    eff_min_dist = max(min_distance, r_img * 2.15)
+    min_feat_clearance = max(28.0, r_img * 1.15)
+    margin = r_img + 12.0
 
     for _ in range(max_iterations):
         moved = False
@@ -168,7 +219,6 @@ def spread_overlapping_balloons(
             dfx = b1["x"] - b1["feature_x"]
             dfy = b1["y"] - b1["feature_y"]
             feat_dist = math.hypot(dfx, dfy)
-            min_feat_clearance = 28.0
             if feat_dist < min_feat_clearance:
                 if feat_dist > 0:
                     push = (min_feat_clearance - feat_dist)
@@ -186,8 +236,8 @@ def spread_overlapping_balloons(
                 dy = b2["y"] - b1["y"]
                 dist = math.hypot(dx, dy)
 
-                if 0 < dist < min_distance:
-                    overlap = (min_distance - dist) / 2.0
+                if 0 < dist < eff_min_dist:
+                    overlap = (eff_min_dist - dist) / 2.0
                     nx = dx / dist
                     ny = dy / dist
                     b1["x"] = float(b1["x"] - nx * overlap)
@@ -196,8 +246,8 @@ def spread_overlapping_balloons(
                     b2["y"] = float(b2["y"] + ny * overlap)
                     moved = True
                 elif dist == 0:
-                    b2["x"] = float(b2["x"] + min_distance)
-                    b2["y"] = float(b2["y"] + min_distance)
+                    b2["x"] = float(b2["x"] + eff_min_dist)
+                    b2["y"] = float(b2["y"] + eff_min_dist)
                     moved = True
 
             # 3. Canvas boundary clamping
