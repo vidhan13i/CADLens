@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import axios from 'axios';
 import { Upload, Loader2, FileText } from 'lucide-react';
 import Toolbar from './components/Toolbar';
@@ -71,14 +71,48 @@ export default function App() {
   const addBalloon = (b) => setBalloons((prev) => [...prev, b]);
   const updateBalloon = (updated) =>
     setBalloons((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
-  const removeBalloon = (id) => {
-    setBalloons((prev) => prev.filter((b) => b.id !== id));
-    setSelectedForExport((prev) => {
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
-  };
+  const deleteBalloon = useCallback(async (id) => {
+    if (!id) return;
+    try {
+      const { data } = await axios.delete(`${API}/balloons/${id}`);
+      if (Array.isArray(data?.balloons)) {
+        setBalloons(data.balloons);
+      } else {
+        setBalloons((prev) =>
+          prev
+            .filter((b) => b.id !== id)
+            .sort((a, b) => (a.page - b.page) || (a.balloon_no - b.balloon_no))
+            .map((b, idx) => ({ ...b, balloon_no: idx + 1 }))
+        );
+      }
+      setSelectedBalloonId((prev) => (prev === id ? null : prev));
+      setSelectedForExport((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    } catch (err) {
+      console.error('Failed to delete balloon', err);
+    }
+  }, []);
+
+  // Delete selected balloon when Delete / Backspace key is pressed outside form inputs
+  useEffect(() => {
+    if (view !== 'annotate') return;
+    const handleKeyDown = (e) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      const tag = (e.target?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) {
+        return;
+      }
+      if (document.getElementById('confirm-delete-dialog')) return;
+      if (!selectedBalloonId) return;
+      e.preventDefault();
+      deleteBalloon(selectedBalloonId);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [view, selectedBalloonId, deleteBalloon]);
 
   const toggleSelectForExport = useCallback((id) => {
     setSelectedForExport((prev) => {
@@ -289,7 +323,7 @@ export default function App() {
             deselectAllForExport={deselectAllForExport}
             onExportSelected={() => handleExport(true)}
             onUpdate={updateBalloon}
-            onDelete={removeBalloon}
+            onDelete={deleteBalloon}
             onClose={() => setSidebarOpen(false)}
           />
         )}

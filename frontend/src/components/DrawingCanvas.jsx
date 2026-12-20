@@ -191,6 +191,9 @@ export default function DrawingCanvas({
 
   // ── Mouse down ───────────────────────────────────────────────────────────
   const handleMouseDown = (e) => {
+    if (document.activeElement && document.activeElement !== document.body) {
+      document.activeElement.blur?.();
+    }
     const imgX = e.nativeEvent.offsetX / zoom;
     const imgY = e.nativeEvent.offsetY / zoom;
 

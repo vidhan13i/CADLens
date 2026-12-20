@@ -283,14 +283,8 @@ export default function BalloonList({
   const confirmDelete = async () => {
     const balloon = confirmBalloon;
     setConfirmBalloon(null);
-    try {
-      await axios.delete(`${API}/balloons/${balloon.id}`);
-      onDelete(balloon.id);
-      if (selectedBalloonId === balloon.id) setSelectedBalloonId(null);
-      if (expandedId === balloon.id) setExpandedId(null);
-    } catch (err) {
-      console.error('Failed to delete balloon', err);
-    }
+    await onDelete(balloon.id);
+    if (expandedId === balloon.id) setExpandedId(null);
   };
 
   const sorted = [...balloons].sort((a, b) => a.balloon_no - b.balloon_no);

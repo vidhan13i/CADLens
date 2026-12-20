@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 import pytesseract
 from bson import ObjectId
+from pymongo import UpdateOne
 from fastapi import FastAPI, File, HTTPException, UploadFile, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -504,11 +505,40 @@ async def update_balloon(balloon_id: str, payload: BalloonUpdate):
 # ── DELETE /balloons/{balloon_id} ─────────────────────────────────────────────
 @app.delete("/balloons/{balloon_id}")
 async def delete_balloon(balloon_id: str):
-    result = await balloons_collection.delete_one(
-        {"_id": ObjectId(balloon_id)})
-    if result.deleted_count == 0:
+    try:
+        oid = ObjectId(balloon_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid balloon ID.")
+
+    target = await balloons_collection.find_one({"_id": oid})
+    if not target:
         raise HTTPException(status_code=404, detail="Balloon not found.")
-    return {"deleted": balloon_id}
+
+    doc_id = target["document_id"]
+    await balloons_collection.delete_one({"_id": oid})
+
+    # Re-sequence remaining balloons sequentially (1..N) across pages
+    remaining = []
+    async for b in balloons_collection.find({"document_id": doc_id}):
+        remaining.append(b)
+
+    remaining.sort(key=lambda b: (int(b.get("page", 1)), int(b.get("balloon_no", 0))))
+
+    bulk_ops = []
+    for new_no, b in enumerate(remaining, start=1):
+        if b.get("balloon_no") != new_no:
+            b["balloon_no"] = new_no
+            bulk_ops.append(
+                UpdateOne({"_id": b["_id"]}, {"$set": {"balloon_no": new_no}})
+            )
+
+    if bulk_ops:
+        await balloons_collection.bulk_write(bulk_ops)
+
+    return {
+        "deleted": balloon_id,
+        "balloons": [_serialize_balloon(b) for b in remaining],
+    }
 
 
 # ── Export Models ─────────────────────────────────────────────────────────────
